@@ -170,6 +170,52 @@ class TestAuthEndpoint(unittest.TestCase):
         self.assertEqual(server_module.assign_role("ADMIN@EXAMPLE.COM"), "admin")
 
 
+class TestMultiAdminEmail(unittest.TestCase):
+    """Test comma-separated ADMIN_EMAIL support."""
+
+    def _with_admins(self, *emails):
+        """Context: temporarily replace _ADMIN_EMAILS with the given set."""
+        import contextlib
+        @contextlib.contextmanager
+        def ctx():
+            original = server_module._ADMIN_EMAILS
+            server_module._ADMIN_EMAILS = {e.lower() for e in emails}
+            try:
+                yield
+            finally:
+                server_module._ADMIN_EMAILS = original
+        return ctx()
+
+    def test_single_admin_email_matches(self):
+        with self._with_admins("alice@school.edu"):
+            self.assertEqual(server_module.assign_role("alice@school.edu"), "admin")
+
+    def test_single_admin_email_no_match(self):
+        with self._with_admins("alice@school.edu"):
+            self.assertEqual(server_module.assign_role("bob@school.edu"), "customer")
+
+    def test_multiple_admin_emails_first_matches(self):
+        with self._with_admins("alice@school.edu", "bob@school.edu"):
+            self.assertEqual(server_module.assign_role("alice@school.edu"), "admin")
+
+    def test_multiple_admin_emails_second_matches(self):
+        with self._with_admins("alice@school.edu", "bob@school.edu"):
+            self.assertEqual(server_module.assign_role("bob@school.edu"), "admin")
+
+    def test_multiple_admin_emails_no_match(self):
+        with self._with_admins("alice@school.edu", "bob@school.edu"):
+            self.assertEqual(server_module.assign_role("charlie@school.edu"), "customer")
+
+    def test_case_insensitive_multi(self):
+        with self._with_admins("alice@school.edu", "bob@school.edu"):
+            self.assertEqual(server_module.assign_role("ALICE@SCHOOL.EDU"), "admin")
+            self.assertEqual(server_module.assign_role("BOB@SCHOOL.EDU"), "admin")
+
+    def test_empty_admin_list_all_customers(self):
+        with self._with_admins():
+            self.assertEqual(server_module.assign_role("admin@example.com"), "customer")
+
+
 class TestPublicProductsStillWork(unittest.TestCase):
     """Ensure existing product endpoints are still accessible (no auth required yet)."""
 
