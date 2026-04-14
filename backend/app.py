@@ -1,10 +1,11 @@
 # app.py – Section 7 App 5 Backend (Protected Endpoints)
 #
 # HOW TO RUN:
-#   pip install flask flask-cors flask-jwt-extended google-auth
+#   pip install flask flask-cors flask-jwt-extended google-auth python-dotenv
 #   python init_db.py           (create products table)
 #   python migrate_users.py     (create users table – run once)
 #   python seed_products.py     (insert sample products)
+#   cp backend/.env.example backend/.env   (fill in your values)
 #   python app.py               (start the server on port 5001)
 #
 # ENDPOINTS:
@@ -66,20 +67,34 @@ from flask_jwt_extended import (
 from google.oauth2 import id_token
 from google.auth.transport import requests as google_requests
 
+# Load variables from backend/.env (if present) into os.environ.
+# python-dotenv is optional: if not installed, variables must be exported manually.
+try:
+    from dotenv import load_dotenv
+    load_dotenv(dotenv_path=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))
+except ImportError:
+    pass  # python-dotenv not installed; rely on shell environment
+
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-# Google OAuth client ID – same value you put in the React app.
-# Students: set this in a .env file or export it before running.
-GOOGLE_CLIENT_ID = os.environ.get(
-    "GOOGLE_CLIENT_ID",
-    "999787712167-lk2tvu324pjnbedmblto9i0bd15817hj.apps.googleusercontent.com"
-)
+# Google OAuth client ID – must be set in backend/.env or the shell environment.
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID")
+if not GOOGLE_CLIENT_ID:
+    raise RuntimeError(
+        "GOOGLE_CLIENT_ID is not set. "
+        "Add it to backend/.env or export it before running the server."
+    )
 
 # Email address that gets the "admin" role.  Every other user gets "customer".
 ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "")
 
-# Secret key used to sign our JWTs – change this in production!
-JWT_SECRET = os.environ.get("JWT_SECRET_KEY", "cos108-dev-secret-change-in-prod")
+# Secret key used to sign our JWTs – must be set in backend/.env or the shell.
+JWT_SECRET = os.environ.get("JWT_SECRET_KEY")
+if not JWT_SECRET:
+    raise RuntimeError(
+        "JWT_SECRET_KEY is not set. "
+        "Add it to backend/.env or export it before running the server."
+    )
 
 app = Flask(__name__)
 app.config["JWT_SECRET_KEY"] = JWT_SECRET
