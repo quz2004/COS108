@@ -1,4 +1,4 @@
-# app.py – Section 7 Part 3 Backend
+# app.py – Section 7 App 5 Backend (Protected Endpoints)
 #
 # HOW TO RUN:
 #   pip install flask flask-cors flask-jwt-extended google-auth
@@ -11,14 +11,17 @@
 #   GET    /api/health                      → {"status": "ok"}
 #   GET    /api/products                    → all products (optional ?category=)
 #   GET    /api/products/<id>               → single product or 404
-#   POST   /api/products                    → create product (JSON body)
-#   PUT    /api/products/<id>               → update product (full update)
-#   DELETE /api/products/<id>               → delete product
 #
-#   --- Section 7 Part 1 ---
-#   PUT    /api/products/<id>/stock         → update stock only
+#   --- PROTECTED (admin only) ---
+#   POST   /api/products                    → create product  [JWT + admin]
+#   PUT    /api/products/<id>               → update product  [JWT + admin]
+#   DELETE /api/products/<id>               → delete product  [JWT + admin]
+#   PUT    /api/products/<id>/stock         → update stock    [JWT + admin]
 #
-#   --- Section 7 Part 3 (new) ---
+#   --- PROTECTED (admin or cashier) ---
+#   POST   /api/pos/sale                    → complete a POS sale, reduce stock
+#
+#   --- Auth (public) ---
 #   POST   /api/auth/google_login           → verify Google credential, return JWT
 #   GET    /api/auth/me                     → return current user (requires JWT)
 #
@@ -38,6 +41,18 @@
 #       - Returns { user: {...}, token: "..." }
 #   Use flask-jwt-extended and beginner-friendly code.
 #   Explain any environment variables or secrets I need.
+#
+# [Antigravity prompt used to protect routes]
+#
+#   Update my Flask app so that:
+#   - All write endpoints for products
+#     (POST /api/products, PUT /api/products/<id>, DELETE /api/products/<id>,
+#      PUT /api/products/<id>/stock)
+#     require JWT auth and role == "admin".
+#   - POS endpoint POST /api/pos/sale requires JWT auth and role in ["admin", "cashier"].
+#   Use flask-jwt-extended decorators and a helper to get the current role.
+#   Return JSON 403 errors when forbidden.
+#   Show me the updated route functions and any helpers you add.
 # ─────────────────────────────────────────────────────────────────────────────
 
 import sqlite3
@@ -107,6 +122,24 @@ def ensure_users_table():
     """)
     conn.commit()
     conn.close()
+
+
+# ── Role guard helper ─────────────────────────────────────────────────────────
+
+def require_role(*allowed_roles):
+    """Check the JWT role claim against allowed_roles.
+
+    Returns a (response, 403) tuple if denied, or None if allowed.
+    Use it as the first line in a protected route function:
+
+        err = require_role('admin')
+        if err: return err
+    """
+    claims = get_jwt()
+    role = claims.get("role", "")
+    if role not in allowed_roles:
+        return jsonify({"error": "forbidden", "required_role": list(allowed_roles)}), 403
+    return None
 
 
 # ── Auth helpers ──────────────────────────────────────────────────────────────
@@ -247,10 +280,14 @@ def get_product(product_id):
     return jsonify(row_to_dict(row))
 
 
-# ── Routes: products (write – public for now, protected in App 5) ─────────────
+# ── Routes: products (write – admin only) ─────────────────────────────────────
 
 @app.route("/api/products", methods=["POST"])
+@jwt_required()
 def create_product():
+    err = require_role("admin")
+    if err:
+        return err
     data = request.get_json()
     if not data:
         return jsonify({"error": "Request body must be JSON"}), 400
@@ -286,7 +323,11 @@ def create_product():
 
 
 @app.route("/api/products/<int:product_id>", methods=["PUT"])
+@jwt_required()
 def update_product(product_id):
+    err = require_role("admin")
+    if err:
+        return err
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
@@ -323,8 +364,12 @@ def update_product(product_id):
 
 
 @app.route("/api/products/<int:product_id>/stock", methods=["PUT"])
+@jwt_required()
 def update_stock(product_id):
     """Admin restock: update only the stock for a single product."""
+    err = require_role("admin")
+    if err:
+        return err
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
@@ -359,7 +404,11 @@ def update_stock(product_id):
 
 
 @app.route("/api/products/<int:product_id>", methods=["DELETE"])
+@jwt_required()
 def delete_product(product_id):
+    err = require_role("admin")
+    if err:
+        return err
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM products WHERE id = ?", (product_id,))
@@ -372,6 +421,102 @@ def delete_product(product_id):
     return "", 204
 
 
+# ── Routes: POS (admin or cashier) ────────────────────────────────────────────
+
+@app.route("/api/pos/sale", methods=["POST"])
+@jwt_required()
+def complete_sale():
+    """Complete a POS sale: deduct stock for each item sold.
+
+    Request body (JSON):
+        {
+            "items": [
+                { "product_id": <int>, "quantity": <int> },
+                ...
+            ]
+        }
+
+    Rules:
+        - Requires JWT with role 'admin' or 'cashier'.
+        - Each item must have product_id (int) and quantity (int >= 1).
+        - Returns 404 if any product is not found.
+        - Returns 400 if any quantity would put stock below zero.
+        - On success: commits all stock reductions and returns a receipt.
+    """
+    err = require_role("admin", "cashier")
+    if err:
+        return err
+
+    data = request.get_json()
+    if not data or "items" not in data:
+        return jsonify({"error": "Request body must include 'items' list"}), 400
+
+    items = data["items"]
+    if not isinstance(items, list) or len(items) == 0:
+        return jsonify({"error": "'items' must be a non-empty list"}), 400
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    # ── Validate all items before touching the DB ─────────────────────────────
+    validated = []
+    for item in items:
+        pid = item.get("product_id")
+        qty = item.get("quantity")
+
+        if not isinstance(pid, int) or isinstance(pid, bool):
+            conn.close()
+            return jsonify({"error": "Each item must have an integer 'product_id'"}), 400
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+            conn.close()
+            return jsonify({"error": "Each item must have 'quantity' >= 1"}), 400
+
+        cursor.execute("SELECT * FROM products WHERE id = ?", (pid,))
+        row = cursor.fetchone()
+        if row is None:
+            conn.close()
+            return jsonify({"error": f"Product {pid} not found"}), 404
+
+        product = row_to_dict(row)
+        if product["stock"] < qty:
+            conn.close()
+            return jsonify({
+                "error": f"Not enough stock for '{product['name']}' "
+                         f"(available: {product['stock']}, requested: {qty})"
+            }), 400
+
+        validated.append({"product": product, "quantity": qty})
+
+    # ── Commit all stock reductions ───────────────────────────────────────────
+    sale_items = []
+    for v in validated:
+        p = v["product"]
+        qty = v["quantity"]
+        new_stock = p["stock"] - qty
+        cursor.execute(
+            "UPDATE products SET stock = ? WHERE id = ?",
+            (new_stock, p["id"])
+        )
+        sale_items.append({
+            "product_id":   p["id"],
+            "name":         p["name"],
+            "price":        p["price"],
+            "quantity":     qty,
+            "line_total":   round(p["price"] * qty, 2),
+            "stock_after":  new_stock,
+        })
+
+    conn.commit()
+    conn.close()
+
+    grand_total = round(sum(i["line_total"] for i in sale_items), 2)
+    return jsonify({
+        "message":     "Sale completed",
+        "items":       sale_items,
+        "grand_total": grand_total,
+    }), 200
+
+
 # ── Startup ───────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
@@ -381,10 +526,11 @@ if __name__ == "__main__":
     print("  GET    /api/health")
     print("  GET    /api/products  (optional ?category=)")
     print("  GET    /api/products/<id>")
-    print("  POST   /api/products")
-    print("  PUT    /api/products/<id>")
-    print("  PUT    /api/products/<id>/stock")
-    print("  DELETE /api/products/<id>")
-    print("  POST   /api/auth/google_login   ← NEW: Google Sign-In")
-    print("  GET    /api/auth/me             ← NEW: current user")
+    print("  POST   /api/products            [admin JWT]")
+    print("  PUT    /api/products/<id>       [admin JWT]")
+    print("  PUT    /api/products/<id>/stock [admin JWT]")
+    print("  DELETE /api/products/<id>       [admin JWT]")
+    print("  POST   /api/pos/sale            [admin/cashier JWT] ← NEW")
+    print("  POST   /api/auth/google_login")
+    print("  GET    /api/auth/me             [JWT]")
     app.run(debug=True, host="0.0.0.0", port=5001)

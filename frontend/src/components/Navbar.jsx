@@ -1,15 +1,20 @@
-// Section 7 – Part 3
-// Navbar.jsx – store navigation bar with auth-aware links.
+// Section 7 – App 5
+// Navbar.jsx – role-aware navigation bar.
 //
-// When no user is logged in:
-//   - Shows "Sign in with Google" button.
-// When logged in:
-//   - Shows "Hi, <name>" and a Sign Out button.
-//   - Admin link is always visible in this app (App 4).
-//     Route-level protection is added in App 5.
+// Rules:
+//   - Not signed in → show "Sign in with Google" only (no Admin/POS links).
+//   - Signed in as admin → show Products, Cart, Admin, POS links + user badge.
+//   - Signed in as cashier → show Products, POS link + user badge.
+//   - Signed in as customer → show Products, Cart link + user badge.
 //
 // ─────────────────────────────────────────────────────────────────────────────
-// [Antigravity prompt: see GoogleLoginButton.jsx and AuthContext.jsx]
+// [Antigravity prompt]
+//   Update my React app to respect AuthContext roles:
+//   - When no user, show "Sign in with Google" only.
+//   - When logged in: show Hi <name>, role badge, Sign Out.
+//   - If role === "admin", show links: Store, Admin, POS.
+//   - If role === "cashier", show links: Store, POS.
+//   - If role === "customer", show links: Store.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { Link } from 'react-router-dom';
@@ -19,7 +24,7 @@ import GoogleLoginButton from './GoogleLoginButton';
 
 function Navbar() {
   const { cart } = useCart();
-  const { user, logout } = useAuth();
+  const { user, logout, isAdmin, isCashier } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
   const linkStyle = {
@@ -27,6 +32,12 @@ function Navbar() {
     textDecoration: 'none',
     padding: '4px 8px',
     borderRadius: '4px',
+  };
+
+  const badgeColor = {
+    admin:    '#16a34a',
+    cashier:  '#d97706',
+    customer: '#6b7280',
   };
 
   return (
@@ -46,23 +57,49 @@ function Navbar() {
       </Link>
 
       <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-        <Link to="/store" style={linkStyle}>Products</Link>
-        <Link to="/store/cart" style={linkStyle}>Cart ({cartCount})</Link>
+        {/* Store + cart links – always visible when signed in */}
+        {user && (
+          <>
+            <Link to="/store" style={linkStyle}>Products</Link>
+            {(user.role === 'customer' || isAdmin) && (
+              <Link to="/store/cart" style={linkStyle}>Cart ({cartCount})</Link>
+            )}
+          </>
+        )}
 
-        {/* Admin link – visible for all users in App 4; gated by role in App 5 */}
-        <Link
-          to="/admin"
-          style={{
-            ...linkStyle,
-            background: '#4f46e5',
-            color: '#fff',
-            padding: '4px 12px',
-            fontSize: '13px',
-            fontWeight: '500',
-          }}
-        >
-          Admin
-        </Link>
+        {/* Admin link – only for admins */}
+        {isAdmin && (
+          <Link
+            to="/admin"
+            style={{
+              ...linkStyle,
+              background: '#4f46e5',
+              color: '#fff',
+              padding: '4px 12px',
+              fontSize: '13px',
+              fontWeight: '500',
+            }}
+          >
+            Admin
+          </Link>
+        )}
+
+        {/* POS link – for admins and cashiers */}
+        {(isAdmin || isCashier) && (
+          <Link
+            to="/pos"
+            style={{
+              ...linkStyle,
+              background: '#0891b2',
+              color: '#fff',
+              padding: '4px 12px',
+              fontSize: '13px',
+              fontWeight: '500',
+            }}
+          >
+            POS
+          </Link>
+        )}
 
         {/* Auth section */}
         {user ? (
@@ -71,7 +108,7 @@ function Navbar() {
               Hi, {user.name.split(' ')[0]}
             </span>
             <span style={{
-              background: user.role === 'admin' ? '#16a34a' : '#6b7280',
+              background: badgeColor[user.role] || '#6b7280',
               color: '#fff',
               padding: '2px 8px',
               borderRadius: '999px',

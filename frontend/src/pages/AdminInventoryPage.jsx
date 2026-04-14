@@ -1,38 +1,26 @@
-// Section 7 – Part 1, App 3
-// AdminInventoryPage – table + filters + per-row Restock action.
+// Section 7 – App 5
+// AdminInventoryPage – table + filters + per-row Restock action (JWT-protected).
 //
-// Changes from App 2:
-//   - Added per-row "Restock" button that opens an inline editing form in the row.
-//   - The inline form has a number input and Save / Cancel buttons.
-//   - Save sends PUT /api/products/<id>/stock with the new stock value.
-//   - On success: the row updates in-place (no full re-fetch needed).
-//   - On error: an inline error message appears under the input.
-//   - The button shows "Saving…" and is disabled while the request is in flight.
-//   - Low-stock highlighting and badge update instantly after a successful restock.
+// Changes from App 3:
+//   - Restock PUT /api/products/<id>/stock now requires a JWT in the Authorization header.
+//   - useAuth() supplies the token; it is sent as Authorization: Bearer <token>.
 //
 // ─────────────────────────────────────────────────────────────────────────────
-// [Antigravity prompt used to add restock]
-//
-//   Update my AdminInventoryPage so that each row has a "Restock" button.
-//   When clicked:
-//   - The row shows an inline number input pre-filled with the current stock.
-//   - "Save" sends PUT /api/products/<id>/stock with {"stock": newStock}.
-//   - On success: update that product's stock in local state so the row reflects
-//     the new value immediately (no page reload needed).
-//   - On error: show an inline error message next to the input.
-//   - "Cancel" closes the form without making any changes.
-//   - While saving, disable the Save button and show "Saving…"
-//   Use fetch(), useState for tracking which row is being edited,
-//   and getApiUrl() for the endpoint URL.
+// [Antigravity prompt]
+//   Update AdminInventoryPage to send the JWT token when calling PUT /stock.
+//   Import useAuth from AuthContext and add Authorization: Bearer <token> header.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useEffect, useCallback } from 'react';
 import { getApiUrl } from '../utils/api';
+import { useAuth } from '../auth/AuthContext';
 
 const CATEGORIES = ['All', 'Laptops', 'Tablets', 'Audio', 'Accessories'];
 const LOW_STOCK_THRESHOLD = 5;
 
 function AdminInventoryPage() {
+  const { token } = useAuth();
+
   // ── Data fetching state ────────────────────────────────────────────────────
   const [products,    setProducts]    = useState([]);
   const [isLoading,   setIsLoading]   = useState(true);
@@ -116,7 +104,10 @@ function AdminInventoryPage() {
 
     fetch(getApiUrl(`/products/${productId}/stock`), {
       method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({ stock: parsed }),
     })
       .then(res => {
