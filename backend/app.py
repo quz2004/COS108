@@ -1,18 +1,38 @@
-# app.py – Section 6 Backend (Full CRUD Flask API + SQLite)
+# app.py – Section 7 Part 1 Backend (Full CRUD Flask API + Admin Restock Endpoint)
 #
 # HOW TO RUN:
 #   pip install flask flask-cors
 #   python init_db.py           (create the database)
 #   python seed_products.py     (insert sample products)
-#   python app.py               (start the server on port 5000)
+#   python app.py               (start the server on port 5001)
 #
 # ENDPOINTS:
-#   GET    /api/health          → {"status": "ok"}
-#   GET    /api/products        → all products (with optional ?category= filter)
-#   GET    /api/products/<id>   → single product or 404
-#   POST   /api/products        → create a new product (JSON body)
-#   PUT    /api/products/<id>   → update an existing product
-#   DELETE /api/products/<id>   → delete a product
+#   GET    /api/health                  → {"status": "ok"}
+#   GET    /api/products                → all products (with optional ?category= filter)
+#   GET    /api/products/<id>           → single product or 404
+#   POST   /api/products                → create a new product (JSON body)
+#   PUT    /api/products/<id>           → update an existing product (full update)
+#   DELETE /api/products/<id>           → delete a product
+#
+#   --- New in Section 7 Part 1 ---
+#   PUT    /api/products/<id>/stock     → update ONLY the stock for one product
+#                                         body: {"stock": <integer >= 0>}
+#                                         returns updated product or 400/404
+#
+# ─────────────────────────────────────────────────────────────────────────────
+# [Antigravity prompt used to add the restock endpoint]
+#
+#   Update my Flask backend app.py to support an admin restock route:
+#   - Reuse the existing products.db SQLite database
+#   - Add PUT /api/products/<id>/stock that:
+#     - Accepts JSON: {"stock": newStock}
+#     - Validates that stock is an integer and is >= 0
+#     - Updates the stock column for that product row
+#     - Returns the full updated product as JSON
+#     - Returns 400 for invalid or missing data
+#     - Returns 404 if the product is not found
+#   Use beginner-friendly code and comments.
+# ─────────────────────────────────────────────────────────────────────────────
 
 import sqlite3
 import os
@@ -146,6 +166,64 @@ def update_product(product_id):
     return jsonify(row_to_dict(row))
 
 
+# ── NEW in Section 7 Part 1 ───────────────────────────────────────────────────
+@app.route("/api/products/<int:product_id>/stock", methods=["PUT"])
+def update_stock(product_id):
+    """Admin restock: update only the stock for a single product.
+
+    Request body (JSON):
+        {"stock": <integer, must be >= 0>}
+
+    Returns:
+        200  – full updated product as JSON
+        400  – missing or invalid stock value
+        404  – product not found
+    """
+    # ── 1. Check the product exists ──────────────────────────────────────────
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
+    existing = cursor.fetchone()
+    if existing is None:
+        conn.close()
+        return jsonify({"error": "Product not found", "id": product_id}), 404
+
+    # ── 2. Parse and validate the request body ───────────────────────────────
+    data = request.get_json()
+    if not data or "stock" not in data:
+        conn.close()
+        return jsonify({"error": "Request body must include 'stock'"}), 400
+
+    new_stock = data["stock"]
+
+    # stock must be a whole number (int or float without a decimal part)
+    if not isinstance(new_stock, (int, float)) or isinstance(new_stock, bool):
+        conn.close()
+        return jsonify({"error": "Field 'stock' must be an integer"}), 400
+
+    # Reject non-integer floats like 3.5
+    if isinstance(new_stock, float) and not new_stock.is_integer():
+        conn.close()
+        return jsonify({"error": "Field 'stock' must be a whole number (no decimals)"}), 400
+
+    new_stock = int(new_stock)  # normalise float 5.0 → 5
+
+    # Stock cannot be negative
+    if new_stock < 0:
+        conn.close()
+        return jsonify({"error": "Field 'stock' must be >= 0"}), 400
+
+    # ── 3. Update the database ────────────────────────────────────────────────
+    cursor.execute("UPDATE products SET stock = ? WHERE id = ?", (new_stock, product_id))
+    conn.commit()
+
+    # ── 4. Return the full updated product ───────────────────────────────────
+    cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return jsonify(row_to_dict(row)), 200
+
+
 @app.route("/api/products/<int:product_id>", methods=["DELETE"])
 def delete_product(product_id):
     conn = get_db()
@@ -163,10 +241,11 @@ def delete_product(product_id):
 if __name__ == "__main__":
     print("Starting Flask server on http://localhost:5001")
     print("Endpoints:")
-    print("  GET  /api/health")
-    print("  GET  /api/products  (optional ?category=)")
-    print("  GET  /api/products/<id>")
-    print("  POST /api/products")
-    print("  PUT  /api/products/<id>")
+    print("  GET    /api/health")
+    print("  GET    /api/products  (optional ?category=)")
+    print("  GET    /api/products/<id>")
+    print("  POST   /api/products")
+    print("  PUT    /api/products/<id>")
+    print("  PUT    /api/products/<id>/stock   ← NEW: admin restock")
     print("  DELETE /api/products/<id>")
     app.run(debug=True, host="0.0.0.0", port=5001)

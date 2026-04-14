@@ -1,36 +1,35 @@
-// Section 7 – Part 1, App 2
-// AdminInventoryPage – table connected to GET /api/products.
+// Section 7 – Part 1, App 3
+// AdminInventoryPage – table + filters + per-row Restock action.
 //
-// Changes from App 1:
-//   - Removed MOCK_PRODUCTS constant.
-//   - Added useEffect + fetch to load products from the Flask backend on mount.
-//   - Added loading, error, and lastUpdated states.
-//   - "Try again" button in the error banner re-triggers the fetch.
-//   - "Refresh" button in the header re-fetches products on demand.
-//   - All filters (search, category, low-stock) still work identically.
+// Changes from App 2:
+//   - Added per-row "Restock" button that opens an inline editing form in the row.
+//   - The inline form has a number input and Save / Cancel buttons.
+//   - Save sends PUT /api/products/<id>/stock with the new stock value.
+//   - On success: the row updates in-place (no full re-fetch needed).
+//   - On error: an inline error message appears under the input.
+//   - The button shows "Saving…" and is disabled while the request is in flight.
+//   - Low-stock highlighting and badge update instantly after a successful restock.
 //
 // ─────────────────────────────────────────────────────────────────────────────
-// [Antigravity prompt used to extend this component]
+// [Antigravity prompt used to add restock]
 //
-//   Extend my AdminInventoryPage so that:
-//   - It fetches products from GET /api/products on mount using useEffect
-//   - It shows:
-//     - a loading message while fetching
-//     - an error message if the request fails, with a "Try again" button
-//   - It passes the fetched products into the existing table + filters
-//   - It shows a "Last updated" timestamp and a "Refresh" button
-//
-//   Use fetch(), React hooks, getApiUrl() from '../utils/api', and
-//   beginner-friendly code. Show me the full updated component.
+//   Update my AdminInventoryPage so that each row has a "Restock" button.
+//   When clicked:
+//   - The row shows an inline number input pre-filled with the current stock.
+//   - "Save" sends PUT /api/products/<id>/stock with {"stock": newStock}.
+//   - On success: update that product's stock in local state so the row reflects
+//     the new value immediately (no page reload needed).
+//   - On error: show an inline error message next to the input.
+//   - "Cancel" closes the form without making any changes.
+//   - While saving, disable the Save button and show "Saving…"
+//   Use fetch(), useState for tracking which row is being edited,
+//   and getApiUrl() for the endpoint URL.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { useState, useEffect, useCallback } from 'react';
 import { getApiUrl } from '../utils/api';
 
-// ── Category options for the dropdown filter ──────────────────────────────────
 const CATEGORIES = ['All', 'Laptops', 'Tablets', 'Audio', 'Accessories'];
-
-// ── LOW_STOCK_THRESHOLD: rows with stock below this number are highlighted ────
 const LOW_STOCK_THRESHOLD = 5;
 
 function AdminInventoryPage() {
@@ -45,12 +44,20 @@ function AdminInventoryPage() {
   const [selectedCat,  setSelectedCat]  = useState('All');
   const [lowStockOnly, setLowStockOnly] = useState(false);
 
-  // ── fetchProducts: wrapped in useCallback so it can be safely called from
-  //    useEffect AND from the "Try again" / "Refresh" buttons ─────────────────
+  // ── Restock editing state ──────────────────────────────────────────────────
+  // editingId: the product id whose row is currently in edit mode (null = none)
+  // editValue: the value in the stock input while editing
+  // saveError: per-row error message shown under the input (keyed by product id)
+  // savingId:  the product id currently being saved (for "Saving…" state)
+  const [editingId, setEditingId] = useState(null);
+  const [editValue, setEditValue] = useState('');
+  const [saveError, setSaveError] = useState({});  // { [productId]: errorMessage }
+  const [savingId,  setSavingId]  = useState(null);
+
+  // ── Fetch products ──────────────────────────────────────────────────────────
   const fetchProducts = useCallback(() => {
     setIsLoading(true);
     setError(null);
-
     fetch(getApiUrl('/products'))
       .then(res => {
         if (!res.ok) throw new Error(`Server error: ${res.status}`);
@@ -68,12 +75,70 @@ function AdminInventoryPage() {
       });
   }, []);
 
-  // ── Fetch products once when the component mounts ──────────────────────────
   useEffect(() => {
     fetchProducts();
   }, [fetchProducts]);
 
-  // ── Derived: apply all three filters ──────────────────────────────────────
+  // ── Restock handlers ────────────────────────────────────────────────────────
+
+  // Open the inline form for a product row
+  function startEditing(product) {
+    setEditingId(product.id);
+    setEditValue(String(product.stock));  // pre-fill with current stock
+    setSaveError(prev => ({ ...prev, [product.id]: null }));
+  }
+
+  // Close the inline form without saving
+  function cancelEditing() {
+    setEditingId(null);
+    setEditValue('');
+  }
+
+  // Send the PUT /api/products/<id>/stock request
+  function saveStock(productId) {
+    // ── Validate input before sending ─────────────────────────────────────
+    const parsed = Number(editValue);
+    if (editValue.trim() === '' || isNaN(parsed)) {
+      setSaveError(prev => ({ ...prev, [productId]: 'Enter a valid number.' }));
+      return;
+    }
+    if (!Number.isInteger(parsed)) {
+      setSaveError(prev => ({ ...prev, [productId]: 'Stock must be a whole number.' }));
+      return;
+    }
+    if (parsed < 0) {
+      setSaveError(prev => ({ ...prev, [productId]: 'Stock cannot be negative.' }));
+      return;
+    }
+
+    setSavingId(productId);
+    setSaveError(prev => ({ ...prev, [productId]: null }));
+
+    fetch(getApiUrl(`/products/${productId}/stock`), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stock: parsed }),
+    })
+      .then(res => {
+        if (!res.ok) return res.json().then(e => { throw new Error(e.error || `Error ${res.status}`); });
+        return res.json();
+      })
+      .then(updatedProduct => {
+        // Update only the changed product in local state (no full re-fetch)
+        setProducts(prev =>
+          prev.map(p => p.id === productId ? updatedProduct : p)
+        );
+        setEditingId(null);
+        setEditValue('');
+        setSavingId(null);
+      })
+      .catch(err => {
+        setSaveError(prev => ({ ...prev, [productId]: err.message }));
+        setSavingId(null);
+      });
+  }
+
+  // ── Derived: apply filters ─────────────────────────────────────────────────
   const filtered = products.filter(p => {
     const searchLower = searchQuery.toLowerCase();
     const matchesSearch =
@@ -86,7 +151,6 @@ function AdminInventoryPage() {
     return matchesSearch && matchesCategory && matchesLowStock;
   });
 
-  // ── Low-stock summary count ────────────────────────────────────────────────
   const lowStockCount = products.filter(p => p.stock < LOW_STOCK_THRESHOLD).length;
 
   // ── Loading state ──────────────────────────────────────────────────────────
@@ -104,7 +168,7 @@ function AdminInventoryPage() {
   return (
     <div style={{ padding: '24px', background: '#fff', color: '#111', minHeight: '100vh' }}>
 
-      {/* ── Error banner (shown when fetch fails, above the rest of the UI) ─ */}
+      {/* ── Error banner ─────────────────────────────────────────────────── */}
       {error && (
         <div style={{
           background: '#fef2f2', border: '1px solid #fecaca',
@@ -128,7 +192,7 @@ function AdminInventoryPage() {
         </div>
       )}
 
-      {/* ── Page title + summary ─────────────────────────────────────────── */}
+      {/* ── Header ───────────────────────────────────────────────────────── */}
       <div style={{
         display: 'flex', justifyContent: 'space-between',
         alignItems: 'flex-start', marginBottom: '20px', flexWrap: 'wrap', gap: '12px',
@@ -177,7 +241,6 @@ function AdminInventoryPage() {
             minWidth: '220px', flex: '1 1 220px',
           }}
         />
-
         <select
           value={selectedCat}
           onChange={e => setSelectedCat(e.target.value)}
@@ -190,7 +253,6 @@ function AdminInventoryPage() {
             <option key={cat} value={cat}>{cat}</option>
           ))}
         </select>
-
         <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '14px', cursor: 'pointer' }}>
           <input
             type="checkbox"
@@ -200,7 +262,6 @@ function AdminInventoryPage() {
           />
           Low stock only
         </label>
-
         {(searchQuery || selectedCat !== 'All' || lowStockOnly) && (
           <button
             onClick={() => { setSearchQuery(''); setSelectedCat('All'); setLowStockOnly(false); }}
@@ -215,7 +276,6 @@ function AdminInventoryPage() {
         )}
       </div>
 
-      {/* ── Result count ─────────────────────────────────────────────────── */}
       <p style={{ color: '#666', fontSize: '13px', marginBottom: '12px' }}>
         Showing {filtered.length} of {products.length} products
       </p>
@@ -232,7 +292,7 @@ function AdminInventoryPage() {
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '14px' }}>
             <thead>
               <tr style={{ background: '#1e1b4b', color: '#fff' }}>
-                {['ID', 'Name', 'Category', 'Price', 'Stock', 'Status'].map(col => (
+                {['ID', 'Name', 'Category', 'Price', 'Stock', 'Status', 'Actions'].map(col => (
                   <th key={col} style={{
                     padding: '10px 14px', textAlign: 'left',
                     fontWeight: '600', whiteSpace: 'nowrap',
@@ -242,26 +302,41 @@ function AdminInventoryPage() {
             </thead>
             <tbody>
               {filtered.map((p, idx) => {
-                const isLow = p.stock < LOW_STOCK_THRESHOLD;
-                const rowBg = isLow
-                  ? '#fef2f2'
-                  : idx % 2 === 0 ? '#ffffff' : '#f9fafb';
+                const isLow     = p.stock < LOW_STOCK_THRESHOLD;
+                const isEditing = editingId === p.id;
+                const isSaving  = savingId  === p.id;
+                const rowErr    = saveError[p.id];
+
+                const rowBg = isEditing
+                  ? '#eff6ff'   // blue tint when row is in edit mode
+                  : isLow
+                    ? '#fef2f2' // red tint for low stock
+                    : idx % 2 === 0 ? '#ffffff' : '#f9fafb';
 
                 return (
                   <tr key={p.id} style={{ background: rowBg, borderBottom: '1px solid #e5e7eb' }}>
+                    {/* ID */}
                     <td style={{ padding: '10px 14px', color: '#6b7280', fontFamily: 'monospace' }}>
                       {p.id}
                     </td>
+
+                    {/* Name */}
                     <td style={{ padding: '10px 14px', fontWeight: '500' }}>{p.name}</td>
+
+                    {/* Category */}
                     <td style={{ padding: '10px 14px' }}>
                       <span style={{
                         background: '#e0e7ff', color: '#3730a3',
                         padding: '2px 10px', borderRadius: '9999px', fontSize: '12px',
                       }}>{p.category}</span>
                     </td>
+
+                    {/* Price */}
                     <td style={{ padding: '10px 14px', fontWeight: '500' }}>
                       ${Number(p.price).toFixed(2)}
                     </td>
+
+                    {/* Stock + badge */}
                     <td style={{ padding: '10px 14px' }}>
                       <span style={{
                         color: isLow ? '#dc2626' : '#111',
@@ -281,6 +356,8 @@ function AdminInventoryPage() {
                         </span>
                       )}
                     </td>
+
+                    {/* Status badges */}
                     <td style={{ padding: '10px 14px' }}>
                       <span style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                         {p.featured && (
@@ -301,6 +378,85 @@ function AdminInventoryPage() {
                           <span style={{ color: '#9ca3af', fontSize: '12px' }}>Active</span>
                         )}
                       </span>
+                    </td>
+
+                    {/* Actions column */}
+                    <td style={{ padding: '10px 14px', whiteSpace: 'nowrap' }}>
+                      {isEditing ? (
+                        // ── Inline edit form ──────────────────────────────
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={editValue}
+                              onChange={e => {
+                                setEditValue(e.target.value);
+                                setSaveError(prev => ({ ...prev, [p.id]: null }));
+                              }}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') saveStock(p.id);
+                                if (e.key === 'Escape') cancelEditing();
+                              }}
+                              autoFocus
+                              style={{
+                                width: '70px', padding: '4px 8px',
+                                border: rowErr ? '1px solid #dc2626' : '1px solid #6366f1',
+                                borderRadius: '4px', fontSize: '14px',
+                              }}
+                            />
+                            <button
+                              onClick={() => saveStock(p.id)}
+                              disabled={isSaving}
+                              style={{
+                                padding: '4px 12px',
+                                background: isSaving ? '#9ca3af' : '#16a34a',
+                                color: '#fff', border: 'none',
+                                borderRadius: '4px', cursor: isSaving ? 'not-allowed' : 'pointer',
+                                fontSize: '13px', fontWeight: '500',
+                              }}
+                            >
+                              {isSaving ? 'Saving…' : 'Save'}
+                            </button>
+                            <button
+                              onClick={cancelEditing}
+                              disabled={isSaving}
+                              style={{
+                                padding: '4px 10px',
+                                background: '#f3f4f6', color: '#374151',
+                                border: '1px solid #d1d5db', borderRadius: '4px',
+                                cursor: isSaving ? 'not-allowed' : 'pointer',
+                                fontSize: '13px',
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          {/* Per-row validation / server error */}
+                          {rowErr && (
+                            <p style={{
+                              color: '#dc2626', fontSize: '12px',
+                              margin: '4px 0 0', lineHeight: '1.3',
+                            }}>
+                              {rowErr}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        // ── Normal row: Restock button ────────────────────
+                        <button
+                          onClick={() => startEditing(p)}
+                          style={{
+                            padding: '4px 12px',
+                            background: '#4f46e5', color: '#fff',
+                            border: 'none', borderRadius: '4px',
+                            cursor: 'pointer', fontSize: '13px',
+                          }}
+                        >
+                          Restock
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
