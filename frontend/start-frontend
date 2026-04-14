@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# start-frontend — start the Vite dev server for section7-admin frontend
+#
+# Usage:
+#   ./start-frontend          (from section7-admin/frontend/)
+#   or: bash frontend/start-frontend  (from section7-admin/)
+#
+# The Vite server will start at http://localhost:5173
+# Make sure the Flask backend is also running:
+#   cd backend && python app.py
+
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$SCRIPT_DIR"
+
+echo "Starting Vite dev server..."
+echo "  Frontend: http://localhost:5173"
+echo "  Store:    http://localhost:5173/store"
+echo "  Admin:    http://localhost:5173/admin"
+echo ""
+echo "Make sure Flask backend is running:"
+echo "  cd backend && python app.py   (runs on http://localhost:5001)"
+echo ""
+
+npm run dev
