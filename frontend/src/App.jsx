@@ -1,4 +1,4 @@
-// Section 7 – App 5
+// Section 7 – App 6
 // App.jsx – routes for store, admin, and POS with role-based guards.
 //
 // Routes:
@@ -7,18 +7,20 @@
 //   /admin     → admin panel (AdminLayout) – requires role: admin
 //   /pos       → POS view (POSLayout) – requires role: admin or cashier
 //
-// New in App 5: RequireRole wrappers protect /admin and /pos.
+// New in App 6: /pos route with POSLayout and POSPage.
 
 import './index.css';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { CartProvider } from './context/CartContext';
 import StoreLayout from './layouts/StoreLayout';
 import AdminLayout from './layouts/AdminLayout';
+import POSLayout from './layouts/POSLayout';
 import ProductsPage from './pages/ProductsPage';
 import ProductDetailPage from './pages/ProductDetailPage';
 import CartPage from './pages/CartPage';
 import CheckoutPage from './pages/CheckoutPage';
 import AdminInventoryPage from './pages/AdminInventoryPage';
+import POSPage from './pages/POSPage';
 import RequireRole from './auth/RequireRole';
 
 export default function App() {
@@ -41,6 +43,13 @@ export default function App() {
           <Route element={<RequireRole roles={['admin']} />}>
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<AdminInventoryPage />} />
+            </Route>
+          </Route>
+
+          {/* POS routes – requires admin or cashier role */}
+          <Route element={<RequireRole roles={['admin', 'cashier']} />}>
+            <Route path="/pos" element={<POSLayout />}>
+              <Route index element={<POSPage />} />
             </Route>
           </Route>
         </Routes>
