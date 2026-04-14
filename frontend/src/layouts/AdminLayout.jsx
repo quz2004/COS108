@@ -1,13 +1,14 @@
-// Section 7 – Part 1
-// AdminLayout – a minimal layout for the admin area.
-//
-// Unlike StoreLayout (which wraps the customer-facing store with a cart navbar),
-// AdminLayout has a simple "Admin Panel" header with a link back to the store.
-// There is no cart in the admin area.
+// Section 7 – Part 3
+// AdminLayout – minimal layout for the admin area.
+// Shows logged-in user info in the header; redirects to store if not signed in.
+// (Full route protection with roles is added in App 5.)
 
 import { Outlet, Link } from 'react-router-dom';
+import { useAuth } from '../auth/AuthContext';
 
 function AdminLayout() {
+  const { user, logout } = useAuth();
+
   return (
     <div style={{ minHeight: '100vh', background: '#f9fafb' }}>
 
@@ -29,16 +30,50 @@ function AdminLayout() {
             Admin Panel
           </span>
         </div>
-        <Link
-          to="/store"
-          style={{
-            color: '#c7d2fe', textDecoration: 'none',
-            fontSize: '14px', padding: '4px 10px',
-            border: '1px solid #4f46e5', borderRadius: '4px',
-          }}
-        >
-          ← Back to Store
-        </Link>
+
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          {user && (
+            <>
+              <span style={{ color: '#c7d2fe', fontSize: '13px' }}>
+                {user.name}
+              </span>
+              <span style={{
+                background: user.role === 'admin' ? '#16a34a' : '#6b7280',
+                color: '#fff',
+                padding: '2px 8px',
+                borderRadius: '999px',
+                fontSize: '11px',
+                fontWeight: '600',
+              }}>
+                {user.role}
+              </span>
+              <button
+                onClick={logout}
+                style={{
+                  background: 'transparent',
+                  border: '1px solid #6b7280',
+                  color: '#c7d2fe',
+                  padding: '4px 10px',
+                  borderRadius: '4px',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                Sign out
+              </button>
+            </>
+          )}
+          <Link
+            to="/store"
+            style={{
+              color: '#c7d2fe', textDecoration: 'none',
+              fontSize: '14px', padding: '4px 10px',
+              border: '1px solid #4f46e5', borderRadius: '4px',
+            }}
+          >
+            ← Back to Store
+          </Link>
+        </div>
       </nav>
 
       {/* ── Page content rendered here ─────────────────────────────────── */}

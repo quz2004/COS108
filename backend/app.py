@@ -1,49 +1,82 @@
-# app.py – Section 7 Part 1 Backend (Full CRUD Flask API + Admin Restock Endpoint)
+# app.py – Section 7 Part 3 Backend
 #
 # HOW TO RUN:
-#   pip install flask flask-cors
-#   python init_db.py           (create the database)
+#   pip install flask flask-cors flask-jwt-extended google-auth
+#   python init_db.py           (create products table)
+#   python migrate_users.py     (create users table – run once)
 #   python seed_products.py     (insert sample products)
 #   python app.py               (start the server on port 5001)
 #
 # ENDPOINTS:
-#   GET    /api/health                  → {"status": "ok"}
-#   GET    /api/products                → all products (with optional ?category= filter)
-#   GET    /api/products/<id>           → single product or 404
-#   POST   /api/products                → create a new product (JSON body)
-#   PUT    /api/products/<id>           → update an existing product (full update)
-#   DELETE /api/products/<id>           → delete a product
+#   GET    /api/health                      → {"status": "ok"}
+#   GET    /api/products                    → all products (optional ?category=)
+#   GET    /api/products/<id>               → single product or 404
+#   POST   /api/products                    → create product (JSON body)
+#   PUT    /api/products/<id>               → update product (full update)
+#   DELETE /api/products/<id>               → delete product
 #
-#   --- New in Section 7 Part 1 ---
-#   PUT    /api/products/<id>/stock     → update ONLY the stock for one product
-#                                         body: {"stock": <integer >= 0>}
-#                                         returns updated product or 400/404
+#   --- Section 7 Part 1 ---
+#   PUT    /api/products/<id>/stock         → update stock only
+#
+#   --- Section 7 Part 3 (new) ---
+#   POST   /api/auth/google_login           → verify Google credential, return JWT
+#   GET    /api/auth/me                     → return current user (requires JWT)
 #
 # ─────────────────────────────────────────────────────────────────────────────
-# [Antigravity prompt used to add the restock endpoint]
+# [Antigravity prompt used to add Google auth]
 #
-#   Update my Flask backend app.py to support an admin restock route:
-#   - Reuse the existing products.db SQLite database
-#   - Add PUT /api/products/<id>/stock that:
-#     - Accepts JSON: {"stock": newStock}
-#     - Validates that stock is an integer and is >= 0
-#     - Updates the stock column for that product row
-#     - Returns the full updated product as JSON
-#     - Returns 400 for invalid or missing data
-#     - Returns 404 if the product is not found
-#   Use beginner-friendly code and comments.
+#   In my Flask backend:
+#   - Add a users table in SQLite with columns:
+#       id (INTEGER PRIMARY KEY), google_sub (TEXT UNIQUE),
+#       email (TEXT), name (TEXT), role (TEXT)
+#   - Implement POST /api/auth/google_login that:
+#       - Accepts JSON: { google_credential: "..." }
+#       - Verifies this credential with Google using google-auth library
+#       - Finds or creates a user row
+#       - Decides role (admin if email matches ADMIN_EMAIL env var)
+#       - Issues a JWT with user_id and role using flask-jwt-extended
+#       - Returns { user: {...}, token: "..." }
+#   Use flask-jwt-extended and beginner-friendly code.
+#   Explain any environment variables or secrets I need.
 # ─────────────────────────────────────────────────────────────────────────────
 
 import sqlite3
 import os
 from flask import Flask, jsonify, request
 from flask_cors import CORS
+from flask_jwt_extended import (
+    JWTManager, create_access_token,
+    jwt_required, get_jwt_identity, get_jwt
+)
+from google.oauth2 import id_token
+from google.auth.transport import requests as google_requests
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+
+# Google OAuth client ID – same value you put in the React app.
+# Students: set this in a .env file or export it before running.
+GOOGLE_CLIENT_ID = os.environ.get(
+    "GOOGLE_CLIENT_ID",
+    "999787712167-lk2tvu324pjnbedmblto9i0bd15817hj.apps.googleusercontent.com"
+)
+
+# Email address that gets the "admin" role.  Every other user gets "customer".
+ADMIN_EMAIL = os.environ.get("ADMIN_EMAIL", "")
+
+# Secret key used to sign our JWTs – change this in production!
+JWT_SECRET = os.environ.get("JWT_SECRET_KEY", "cos108-dev-secret-change-in-prod")
 
 app = Flask(__name__)
+app.config["JWT_SECRET_KEY"] = JWT_SECRET
+app.config["JWT_ACCESS_TOKEN_EXPIRES"] = False   # tokens don't expire (fine for class)
+
 CORS(app, origins=["http://localhost:5173"])
+jwt = JWTManager(app)
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "products.db")
 
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
 
 def get_db():
     """Open a connection to products.db with Row factory."""
@@ -60,10 +93,131 @@ def row_to_dict(row):
     return d
 
 
+def ensure_users_table():
+    """Create the users table if it doesn't exist (called at startup)."""
+    conn = get_db()
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            google_sub TEXT    UNIQUE NOT NULL,
+            email      TEXT    NOT NULL,
+            name       TEXT    NOT NULL DEFAULT '',
+            role       TEXT    NOT NULL DEFAULT 'customer'
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+
+# ── Auth helpers ──────────────────────────────────────────────────────────────
+
+def assign_role(email: str) -> str:
+    """Return 'admin' if this email matches ADMIN_EMAIL, else 'customer'."""
+    if ADMIN_EMAIL and email.lower() == ADMIN_EMAIL.lower():
+        return "admin"
+    return "customer"
+
+
+# ── Routes: health ────────────────────────────────────────────────────────────
+
 @app.route("/api/health")
 def health():
     return jsonify({"status": "ok"})
 
+
+# ── Routes: auth ──────────────────────────────────────────────────────────────
+
+@app.route("/api/auth/google_login", methods=["POST"])
+def google_login():
+    """Verify a Google ID token, find-or-create a user, and return our JWT.
+
+    Request body (JSON):
+        { "google_credential": "<Google ID token string>" }
+
+    Response (JSON):
+        {
+            "user":  { "id", "email", "name", "role" },
+            "token": "<our JWT string>"
+        }
+    """
+    data = request.get_json()
+    if not data or "google_credential" not in data:
+        return jsonify({"error": "google_credential is required"}), 400
+
+    google_credential = data["google_credential"]
+
+    # ── 1. Verify the Google ID token ────────────────────────────────────────
+    try:
+        id_info = id_token.verify_oauth2_token(
+            google_credential,
+            google_requests.Request(),
+            GOOGLE_CLIENT_ID,
+        )
+    except ValueError as exc:
+        return jsonify({"error": "Invalid Google credential", "detail": str(exc)}), 401
+
+    google_sub = id_info["sub"]          # unique Google user ID
+    email = id_info.get("email", "")
+    name = id_info.get("name", email)
+
+    # ── 2. Find or create the user in our DB ─────────────────────────────────
+    role = assign_role(email)
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM users WHERE google_sub = ?", (google_sub,))
+    user_row = cursor.fetchone()
+
+    if user_row is None:
+        # First time this Google account has signed in
+        cursor.execute(
+            "INSERT INTO users (google_sub, email, name, role) VALUES (?, ?, ?, ?)",
+            (google_sub, email, name, role),
+        )
+        conn.commit()
+        cursor.execute("SELECT * FROM users WHERE google_sub = ?", (google_sub,))
+        user_row = cursor.fetchone()
+    else:
+        # Update name in case it changed on Google
+        cursor.execute(
+            "UPDATE users SET name = ? WHERE google_sub = ?", (name, google_sub)
+        )
+        conn.commit()
+
+    user = dict(user_row)
+    conn.close()
+
+    # ── 3. Issue our own JWT ──────────────────────────────────────────────────
+    # The JWT identity is the user id (integer → store as string for JWT spec).
+    # We embed the role in additional_claims so any endpoint can check it.
+    token = create_access_token(
+        identity=str(user["id"]),
+        additional_claims={"role": user["role"]},
+    )
+
+    return jsonify({
+        "user":  {"id": user["id"], "email": user["email"],
+                  "name": user["name"], "role": user["role"]},
+        "token": token,
+    })
+
+
+@app.route("/api/auth/me", methods=["GET"])
+@jwt_required()
+def get_me():
+    """Return the currently authenticated user (used to restore session)."""
+    user_id = get_jwt_identity()
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, email, name, role FROM users WHERE id = ?", (user_id,))
+    row = cursor.fetchone()
+    conn.close()
+    if row is None:
+        return jsonify({"error": "User not found"}), 404
+    return jsonify(dict(row))
+
+
+# ── Routes: products (public) ─────────────────────────────────────────────────
 
 @app.route("/api/products", methods=["GET"])
 def get_products():
@@ -92,6 +246,8 @@ def get_product(product_id):
         return jsonify({"error": "Product not found", "id": product_id}), 404
     return jsonify(row_to_dict(row))
 
+
+# ── Routes: products (write – public for now, protected in App 5) ─────────────
 
 @app.route("/api/products", methods=["POST"])
 def create_product():
@@ -166,20 +322,9 @@ def update_product(product_id):
     return jsonify(row_to_dict(row))
 
 
-# ── NEW in Section 7 Part 1 ───────────────────────────────────────────────────
 @app.route("/api/products/<int:product_id>/stock", methods=["PUT"])
 def update_stock(product_id):
-    """Admin restock: update only the stock for a single product.
-
-    Request body (JSON):
-        {"stock": <integer, must be >= 0>}
-
-    Returns:
-        200  – full updated product as JSON
-        400  – missing or invalid stock value
-        404  – product not found
-    """
-    # ── 1. Check the product exists ──────────────────────────────────────────
+    """Admin restock: update only the stock for a single product."""
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
@@ -188,36 +333,25 @@ def update_stock(product_id):
         conn.close()
         return jsonify({"error": "Product not found", "id": product_id}), 404
 
-    # ── 2. Parse and validate the request body ───────────────────────────────
     data = request.get_json()
     if not data or "stock" not in data:
         conn.close()
         return jsonify({"error": "Request body must include 'stock'"}), 400
 
     new_stock = data["stock"]
-
-    # stock must be a whole number (int or float without a decimal part)
     if not isinstance(new_stock, (int, float)) or isinstance(new_stock, bool):
         conn.close()
         return jsonify({"error": "Field 'stock' must be an integer"}), 400
-
-    # Reject non-integer floats like 3.5
     if isinstance(new_stock, float) and not new_stock.is_integer():
         conn.close()
         return jsonify({"error": "Field 'stock' must be a whole number (no decimals)"}), 400
-
-    new_stock = int(new_stock)  # normalise float 5.0 → 5
-
-    # Stock cannot be negative
+    new_stock = int(new_stock)
     if new_stock < 0:
         conn.close()
         return jsonify({"error": "Field 'stock' must be >= 0"}), 400
 
-    # ── 3. Update the database ────────────────────────────────────────────────
     cursor.execute("UPDATE products SET stock = ? WHERE id = ?", (new_stock, product_id))
     conn.commit()
-
-    # ── 4. Return the full updated product ───────────────────────────────────
     cursor.execute("SELECT * FROM products WHERE id = ?", (product_id,))
     row = cursor.fetchone()
     conn.close()
@@ -238,7 +372,10 @@ def delete_product(product_id):
     return "", 204
 
 
+# ── Startup ───────────────────────────────────────────────────────────────────
+
 if __name__ == "__main__":
+    ensure_users_table()
     print("Starting Flask server on http://localhost:5001")
     print("Endpoints:")
     print("  GET    /api/health")
@@ -246,6 +383,8 @@ if __name__ == "__main__":
     print("  GET    /api/products/<id>")
     print("  POST   /api/products")
     print("  PUT    /api/products/<id>")
-    print("  PUT    /api/products/<id>/stock   ← NEW: admin restock")
+    print("  PUT    /api/products/<id>/stock")
     print("  DELETE /api/products/<id>")
+    print("  POST   /api/auth/google_login   ← NEW: Google Sign-In")
+    print("  GET    /api/auth/me             ← NEW: current user")
     app.run(debug=True, host="0.0.0.0", port=5001)
