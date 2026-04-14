@@ -159,9 +159,24 @@ def require_role(*allowed_roles):
 
 # ── Auth helpers ──────────────────────────────────────────────────────────────
 
+# Parse ADMIN_EMAIL into a set of lowercase emails.
+# Supports multiple admins separated by commas:
+#   ADMIN_EMAIL=alice@example.com,bob@example.com
+_ADMIN_EMAILS: set[str] = {
+    e.strip().lower()
+    for e in ADMIN_EMAIL.split(",")
+    if e.strip()
+}
+
+
 def assign_role(email: str) -> str:
-    """Return 'admin' if this email matches ADMIN_EMAIL, else 'customer'."""
-    if ADMIN_EMAIL and email.lower() == ADMIN_EMAIL.lower():
+    """Return 'admin' if email is in ADMIN_EMAIL (comma-separated list), else 'customer'.
+
+    Examples:
+        ADMIN_EMAIL=alice@school.edu              → only Alice is admin
+        ADMIN_EMAIL=alice@school.edu,bob@school.edu → Alice and Bob are admins
+    """
+    if email.lower() in _ADMIN_EMAILS:
         return "admin"
     return "customer"
 
