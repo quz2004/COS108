@@ -123,14 +123,31 @@ if not JWT_SECRET:
         "Add it to backend/.env or export it before running the server."
     )
 
+# Allowed CORS origin – the URL of your frontend.
+#   Dev:    http://localhost:5173   (Vite dev server)
+#   Deploy: https://your-app.netlify.app  (or wherever you host the frontend)
+# Set FRONTEND_ORIGIN in backend/.env (dev) or your hosting dashboard (deploy).
+FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173")
+
+# Path to the SQLite database file.
+# Default: products.db in the same directory as app.py.
+# On a hosted server you may want an absolute path outside the repo, e.g.:
+#   DB_FILE=/var/data/products.db
+DB_FILE = os.environ.get(
+    "DB_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "products.db"),
+)
+
+# Flask debug mode – NEVER enable in production.
+# Set FLASK_DEBUG=1 in your local .env; leave it unset (or 0) on the server.
+FLASK_DEBUG = os.environ.get("FLASK_DEBUG", "0") == "1"
+
 app = Flask(__name__)
 app.config["JWT_SECRET_KEY"] = JWT_SECRET
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = False   # tokens don't expire (fine for class)
 
-CORS(app, origins=["http://localhost:5173"])
+CORS(app, origins=[FRONTEND_ORIGIN])
 jwt = JWTManager(app)
-
-DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "products.db")
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -880,7 +897,10 @@ def fulfill_order(order_id):
 if __name__ == "__main__":
     ensure_users_table()
     ensure_orders_tables()
-    print("Starting Flask server on http://localhost:5001")
+    # PORT: default 5001 locally; hosting platforms (Railway, Render) set PORT automatically.
+    # FLASK_DEBUG: set to 1 in your local .env only – NEVER enable debug in production.
+    PORT = int(os.environ.get("PORT", 5001))
+    print(f"Starting Flask server on http://localhost:{PORT}  (debug={FLASK_DEBUG})")
     print("Endpoints:")
     print("  GET    /api/health")
     print("  GET    /api/products  (optional ?category=)")
@@ -898,4 +918,6 @@ if __name__ == "__main__":
     print("  POST   /api/orders/<id>/fulfill [admin JWT]")
     print("  POST   /api/auth/google_login")
     print("  GET    /api/auth/me             [JWT]")
-    app.run(debug=True, host="0.0.0.0", port=5001)
+    # NOTE: app.run() is for local development only.
+    # In production, use gunicorn instead:  gunicorn app:app
+    app.run(debug=FLASK_DEBUG, host="0.0.0.0", port=PORT)
