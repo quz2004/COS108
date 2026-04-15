@@ -3,6 +3,9 @@
 //   - Each cart item stores productId, name, price, image, stock, quantity.
 //   - addToCart never lets quantity exceed the product's stock.
 //   - total is computed from price * quantity.
+//
+// App 7 addition:
+//   - clearCart() empties the cart (called after checkout and on logout).
 
 import { createContext, useContext, useState } from 'react';
 
@@ -58,8 +61,11 @@ export function CartProvider({ children }) {
 
   const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
+  // Clear the entire cart (called after checkout completes or on logout).
+  const clearCart = () => setCart([]);
+
   return (
-    <CartContext.Provider value={{ cart, addToCart, removeFromCart, updateQuantity, total }}>
+    <CartContext.Provider value={{ cart, addToCart, removeFromCart, updateQuantity, clearCart, total }}>
       {children}
     </CartContext.Provider>
   );

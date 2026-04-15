@@ -1,9 +1,10 @@
-# app.py – Section 7 App 5 Backend (Protected Endpoints)
+# app.py – Section 7 App 7 Backend (Orders System)
 #
 # HOW TO RUN:
 #   pip install flask flask-cors flask-jwt-extended google-auth python-dotenv
 #   python init_db.py           (create products table)
 #   python migrate_users.py     (create users table – run once)
+#   python migrate_orders.py    (create orders + order_items tables – run once)
 #   python seed_products.py     (insert sample products)
 #   cp backend/.env.example backend/.env   (fill in your values)
 #   python app.py               (start the server on port 5001)
@@ -21,6 +22,16 @@
 #
 #   --- PROTECTED (admin or cashier) ---
 #   POST   /api/pos/sale                    → complete a POS sale, reduce stock
+#
+#   --- Orders (customer) ---
+#   POST   /api/orders                      → place order from cart  [JWT]
+#   GET    /api/orders/my                   → customer's own orders  [JWT]
+#
+#   --- Orders (admin) ---
+#   GET    /api/orders                      → all orders             [JWT + admin]
+#   PUT    /api/orders/<id>                 → modify order items     [JWT + admin]
+#   POST   /api/orders/<id>/refund          → mark order refunded    [JWT + admin]
+#   POST   /api/orders/<id>/fulfill         → mark order fulfilled   [JWT + admin]
 #
 #   --- Auth (public) ---
 #   POST   /api/auth/google_login           → verify Google credential, return JWT
@@ -54,6 +65,22 @@
 #   Use flask-jwt-extended decorators and a helper to get the current role.
 #   Return JSON 403 errors when forbidden.
 #   Show me the updated route functions and any helpers you add.
+#
+# [Antigravity prompt used to add orders system]
+#
+#   Add an orders system to my Flask + SQLite backend:
+#   - Tables: orders (id, user_id, status, total, created_at)
+#             order_items (id, order_id, product_id, name, price, quantity)
+#   - POST /api/orders – any logged-in user submits their cart; saves the order,
+#     does NOT reduce stock (that's the POS job). Returns the saved order.
+#   - GET /api/orders/my – returns the current user's orders (newest first),
+#     each with their items nested.
+#   - GET /api/orders – admin only; returns all orders with items and user info.
+#   - PUT /api/orders/<id> – admin only; replace order items with a new list
+#     (for modifying an order), recompute total. Only allowed when status=pending.
+#   - POST /api/orders/<id>/refund – admin only; set status to 'refunded'.
+#   - POST /api/orders/<id>/fulfill – admin only; set status to 'fulfilled'.
+#   Return meaningful JSON errors and use @jwt_required() + require_role() for auth.
 # ─────────────────────────────────────────────────────────────────────────────
 
 import sqlite3
@@ -176,9 +203,38 @@ def assign_role(email: str) -> str:
         ADMIN_EMAIL=alice@school.edu              → only Alice is admin
         ADMIN_EMAIL=alice@school.edu,bob@school.edu → Alice and Bob are admins
     """
+    print(f"Assigning role for email: {email}")
     if email.lower() in _ADMIN_EMAILS:
+        print("Assigned role: admin")
         return "admin"
+    print("Assigned role: customer")
     return "customer"
+
+
+def ensure_orders_tables():
+    """Create the orders and order_items tables if they don't exist (called at startup)."""
+    conn = get_db()
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS orders (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id    INTEGER NOT NULL,
+            status     TEXT    NOT NULL DEFAULT 'pending',
+            total      REAL    NOT NULL DEFAULT 0.0,
+            created_at TEXT    NOT NULL DEFAULT (datetime('now'))
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS order_items (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            order_id   INTEGER NOT NULL,
+            product_id INTEGER NOT NULL,
+            name       TEXT    NOT NULL,
+            price      REAL    NOT NULL,
+            quantity   INTEGER NOT NULL
+        )
+    """)
+    conn.commit()
+    conn.close()
 
 
 # ── Routes: health ────────────────────────────────────────────────────────────
@@ -241,11 +297,15 @@ def google_login():
         cursor.execute("SELECT * FROM users WHERE google_sub = ?", (google_sub,))
         user_row = cursor.fetchone()
     else:
-        # Update name in case it changed on Google
+        # Always sync name AND role so that adding an email to ADMIN_EMAIL
+        # takes effect on the very next login (fixes "admin button gone" bug).
         cursor.execute(
-            "UPDATE users SET name = ? WHERE google_sub = ?", (name, google_sub)
+            "UPDATE users SET name = ?, role = ? WHERE google_sub = ?",
+            (name, role, google_sub),
         )
         conn.commit()
+        cursor.execute("SELECT * FROM users WHERE google_sub = ?", (google_sub,))
+        user_row = cursor.fetchone()
 
     user = dict(user_row)
     conn.close()
@@ -547,10 +607,279 @@ def complete_sale():
     }), 200
 
 
+# ── Order helper ──────────────────────────────────────────────────────────────
+
+def _fetch_order(cursor, order_id):
+    """Return a dict for one order with its items nested, or None if not found."""
+    cursor.execute("SELECT * FROM orders WHERE id = ?", (order_id,))
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    order = dict(row)
+    cursor.execute(
+        "SELECT * FROM order_items WHERE order_id = ?", (order_id,)
+    )
+    order["items"] = [dict(r) for r in cursor.fetchall()]
+    return order
+
+
+# ── Routes: orders (customer) ─────────────────────────────────────────────────
+
+@app.route("/api/orders", methods=["POST"])
+@jwt_required()
+def create_order():
+    """Place an order from the customer's cart.
+
+    Request body (JSON):
+        {
+            "items": [
+                { "product_id": <int>, "name": <str>, "price": <float>, "quantity": <int> },
+                ...
+            ]
+        }
+
+    Notes:
+        - Does NOT reduce product stock (stock is reduced at the POS by staff).
+        - Saves a snapshot of name and price so the order history is accurate
+          even if the product is later edited or deleted.
+        - Returns the saved order with its items.
+    """
+    user_id = get_jwt_identity()   # string from JWT; store as int in DB
+    data = request.get_json()
+    if not data or "items" not in data:
+        return jsonify({"error": "Request body must include 'items' list"}), 400
+
+    items = data["items"]
+    if not isinstance(items, list) or len(items) == 0:
+        return jsonify({"error": "'items' must be a non-empty list"}), 400
+
+    # Validate each item
+    for item in items:
+        if not isinstance(item.get("product_id"), int):
+            return jsonify({"error": "Each item must have an integer 'product_id'"}), 400
+        if not item.get("name"):
+            return jsonify({"error": "Each item must have a 'name'"}), 400
+        try:
+            price = float(item["price"])
+            if price < 0:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            return jsonify({"error": "Each item must have a non-negative 'price'"}), 400
+        qty = item.get("quantity")
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+            return jsonify({"error": "Each item must have 'quantity' >= 1"}), 400
+
+    total = round(sum(float(i["price"]) * int(i["quantity"]) for i in items), 2)
+
+    conn = get_db()
+    cursor = conn.cursor()
+
+    cursor.execute(
+        "INSERT INTO orders (user_id, status, total) VALUES (?, 'pending', ?)",
+        (int(user_id), total),
+    )
+    order_id = cursor.lastrowid
+
+    for item in items:
+        cursor.execute(
+            "INSERT INTO order_items (order_id, product_id, name, price, quantity) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (order_id, item["product_id"], item["name"],
+             float(item["price"]), int(item["quantity"])),
+        )
+
+    conn.commit()
+    order = _fetch_order(cursor, order_id)
+    conn.close()
+    return jsonify(order), 201
+
+
+@app.route("/api/orders/my", methods=["GET"])
+@jwt_required()
+def get_my_orders():
+    """Return the current user's orders (newest first) with items nested."""
+    user_id = get_jwt_identity()
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id FROM orders WHERE user_id = ? ORDER BY id DESC",
+        (int(user_id),),
+    )
+    ids = [row["id"] for row in cursor.fetchall()]
+    orders = [_fetch_order(cursor, oid) for oid in ids]
+    conn.close()
+    return jsonify(orders)
+
+
+# ── Routes: orders (admin) ────────────────────────────────────────────────────
+
+@app.route("/api/orders", methods=["GET"])
+@jwt_required()
+def get_all_orders():
+    """Return all orders (newest first) with items and user email. Admin only."""
+    err = require_role("admin")
+    if err:
+        return err
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM orders ORDER BY id DESC")
+    ids = [row["id"] for row in cursor.fetchall()]
+
+    orders = []
+    for oid in ids:
+        order = _fetch_order(cursor, oid)
+        # Attach the user's email for the admin table
+        cursor.execute(
+            "SELECT email, name FROM users WHERE id = ?", (order["user_id"],)
+        )
+        user_row = cursor.fetchone()
+        order["user_email"] = user_row["email"] if user_row else "unknown"
+        order["user_name"]  = user_row["name"]  if user_row else "unknown"
+        orders.append(order)
+
+    conn.close()
+    return jsonify(orders)
+
+
+@app.route("/api/orders/<int:order_id>", methods=["PUT"])
+@jwt_required()
+def update_order(order_id):
+    """Admin: replace the items of a pending order and recompute its total.
+
+    Request body (JSON):
+        {
+            "items": [
+                { "product_id": <int>, "name": <str>, "price": <float>, "quantity": <int> },
+                ...
+            ]
+        }
+
+    Rules:
+        - Order must exist and have status == 'pending'.
+        - Replaces all existing order_items rows for this order.
+        - Recomputes and updates the total.
+    """
+    err = require_role("admin")
+    if err:
+        return err
+
+    conn = get_db()
+    cursor = conn.cursor()
+    order = _fetch_order(cursor, order_id)
+    if order is None:
+        conn.close()
+        return jsonify({"error": f"Order {order_id} not found"}), 404
+    if order["status"] != "pending":
+        conn.close()
+        return jsonify({"error": "Only pending orders can be modified"}), 400
+
+    data = request.get_json()
+    if not data or "items" not in data:
+        conn.close()
+        return jsonify({"error": "Request body must include 'items' list"}), 400
+
+    items = data["items"]
+    if not isinstance(items, list) or len(items) == 0:
+        conn.close()
+        return jsonify({"error": "'items' must be a non-empty list"}), 400
+
+    for item in items:
+        if not isinstance(item.get("product_id"), int):
+            conn.close()
+            return jsonify({"error": "Each item must have an integer 'product_id'"}), 400
+        if not item.get("name"):
+            conn.close()
+            return jsonify({"error": "Each item must have a 'name'"}), 400
+        try:
+            price = float(item["price"])
+            if price < 0:
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            conn.close()
+            return jsonify({"error": "Each item must have a non-negative 'price'"}), 400
+        qty = item.get("quantity")
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty < 1:
+            conn.close()
+            return jsonify({"error": "Each item must have 'quantity' >= 1"}), 400
+
+    new_total = round(sum(float(i["price"]) * int(i["quantity"]) for i in items), 2)
+
+    cursor.execute("DELETE FROM order_items WHERE order_id = ?", (order_id,))
+    for item in items:
+        cursor.execute(
+            "INSERT INTO order_items (order_id, product_id, name, price, quantity) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (order_id, item["product_id"], item["name"],
+             float(item["price"]), int(item["quantity"])),
+        )
+    cursor.execute(
+        "UPDATE orders SET total = ? WHERE id = ?", (new_total, order_id)
+    )
+    conn.commit()
+    updated = _fetch_order(cursor, order_id)
+    conn.close()
+    return jsonify(updated)
+
+
+@app.route("/api/orders/<int:order_id>/refund", methods=["POST"])
+@jwt_required()
+def refund_order(order_id):
+    """Admin: mark an order as 'refunded'."""
+    err = require_role("admin")
+    if err:
+        return err
+
+    conn = get_db()
+    cursor = conn.cursor()
+    order = _fetch_order(cursor, order_id)
+    if order is None:
+        conn.close()
+        return jsonify({"error": f"Order {order_id} not found"}), 404
+    if order["status"] == "refunded":
+        conn.close()
+        return jsonify({"error": "Order is already refunded"}), 400
+
+    cursor.execute("UPDATE orders SET status = 'refunded' WHERE id = ?", (order_id,))
+    conn.commit()
+    updated = _fetch_order(cursor, order_id)
+    conn.close()
+    return jsonify(updated)
+
+
+@app.route("/api/orders/<int:order_id>/fulfill", methods=["POST"])
+@jwt_required()
+def fulfill_order(order_id):
+    """Admin: mark an order as 'fulfilled'."""
+    err = require_role("admin")
+    if err:
+        return err
+
+    conn = get_db()
+    cursor = conn.cursor()
+    order = _fetch_order(cursor, order_id)
+    if order is None:
+        conn.close()
+        return jsonify({"error": f"Order {order_id} not found"}), 404
+    if order["status"] == "fulfilled":
+        conn.close()
+        return jsonify({"error": "Order is already fulfilled"}), 400
+    if order["status"] == "refunded":
+        conn.close()
+        return jsonify({"error": "Refunded orders cannot be fulfilled"}), 400
+
+    cursor.execute("UPDATE orders SET status = 'fulfilled' WHERE id = ?", (order_id,))
+    conn.commit()
+    updated = _fetch_order(cursor, order_id)
+    conn.close()
+    return jsonify(updated)
+
+
 # ── Startup ───────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     ensure_users_table()
+    ensure_orders_tables()
     print("Starting Flask server on http://localhost:5001")
     print("Endpoints:")
     print("  GET    /api/health")
@@ -560,7 +889,13 @@ if __name__ == "__main__":
     print("  PUT    /api/products/<id>       [admin JWT]")
     print("  PUT    /api/products/<id>/stock [admin JWT]")
     print("  DELETE /api/products/<id>       [admin JWT]")
-    print("  POST   /api/pos/sale            [admin/cashier JWT] ← NEW")
+    print("  POST   /api/pos/sale            [admin/cashier JWT]")
+    print("  POST   /api/orders              [JWT]")
+    print("  GET    /api/orders/my           [JWT]")
+    print("  GET    /api/orders              [admin JWT]")
+    print("  PUT    /api/orders/<id>         [admin JWT]")
+    print("  POST   /api/orders/<id>/refund  [admin JWT]")
+    print("  POST   /api/orders/<id>/fulfill [admin JWT]")
     print("  POST   /api/auth/google_login")
     print("  GET    /api/auth/me             [JWT]")
     app.run(debug=True, host="0.0.0.0", port=5001)

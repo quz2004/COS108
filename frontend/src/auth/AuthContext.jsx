@@ -5,11 +5,15 @@
 //   user   – { id, email, name, role } or null when logged out
 //   token  – our JWT string (issued by Flask after Google login) or null
 //   login(user, token)  – called after successful Google Sign-In
-//   logout()            – clears user + token
+//   logout(clearCartFn) – clears user + token; optionally calls clearCartFn()
 //   isAdmin             – true when user.role === "admin"
 //   isCashier           – true when user.role === "cashier"
 //
 // The token is persisted in localStorage so a page reload keeps the session.
+//
+// App 7 note: logout() now accepts an optional clearCartFn callback so that
+// Navbar can pass CartContext.clearCart – this avoids a circular import since
+// AuthContext is above CartContext in the component tree.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // [Antigravity prompt used to create this file]
@@ -54,11 +58,15 @@ export function AuthProvider({ children }) {
   }
 
   // Called when the user clicks "Sign out".
-  function logout() {
+  // Pass clearCart from CartContext so the cart is also emptied on logout:
+  //   const { clearCart } = useCart();
+  //   logout(clearCart);
+  function logout(clearCartFn) {
     setUser(null);
     setToken(null);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(TOKEN_KEY);
+    if (typeof clearCartFn === 'function') clearCartFn();
   }
 
   const value = {

@@ -1,20 +1,26 @@
-// Section 7 – App 5
+// Section 7 – App 7
 // Navbar.jsx – role-aware navigation bar.
 //
 // Rules:
 //   - Not signed in → show "Sign in with Google" only (no Admin/POS links).
-//   - Signed in as admin → show Products, Cart, Admin, POS links + user badge.
+//   - Signed in as admin → show Products, Cart, Admin, Orders (admin), POS + user badge.
 //   - Signed in as cashier → show Products, POS link + user badge.
-//   - Signed in as customer → show Products, Cart link + user badge.
+//   - Signed in as customer → show Products, Cart, Orders link + user badge.
+//
+// App 7 changes:
+//   - "My Orders" link added for customers (/store/orders).
+//   - "Orders" link added for admins under the Admin section (/admin/orders).
+//   - logout() now passes clearCart so the cart is emptied on sign-out.
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // [Antigravity prompt]
 //   Update my React app to respect AuthContext roles:
 //   - When no user, show "Sign in with Google" only.
 //   - When logged in: show Hi <name>, role badge, Sign Out.
-//   - If role === "admin", show links: Store, Admin, POS.
+//   - If role === "admin", show links: Store, Admin, Orders (admin view), POS.
 //   - If role === "cashier", show links: Store, POS.
-//   - If role === "customer", show links: Store.
+//   - If role === "customer", show links: Store, My Orders.
+//   - On sign out, also call clearCart() from CartContext.
 // ─────────────────────────────────────────────────────────────────────────────
 
 import { Link } from 'react-router-dom';
@@ -23,7 +29,7 @@ import { useAuth } from '../auth/AuthContext';
 import GoogleLoginButton from './GoogleLoginButton';
 
 function Navbar() {
-  const { cart } = useCart();
+  const { cart, clearCart } = useCart();
   const { user, logout, isAdmin, isCashier } = useAuth();
   const cartCount = cart.reduce((sum, item) => sum + item.quantity, 0);
 
@@ -64,6 +70,10 @@ function Navbar() {
             {(user.role === 'customer' || isAdmin) && (
               <Link to="/store/cart" style={linkStyle}>Cart ({cartCount})</Link>
             )}
+            {/* My Orders – customers see their own order history */}
+            {user.role === 'customer' && (
+              <Link to="/store/orders" style={linkStyle}>My Orders</Link>
+            )}
           </>
         )}
 
@@ -81,6 +91,23 @@ function Navbar() {
             }}
           >
             Admin
+          </Link>
+        )}
+
+        {/* Admin Orders link */}
+        {isAdmin && (
+          <Link
+            to="/admin/orders"
+            style={{
+              ...linkStyle,
+              background: '#7c3aed',
+              color: '#fff',
+              padding: '4px 12px',
+              fontSize: '13px',
+              fontWeight: '500',
+            }}
+          >
+            Orders
           </Link>
         )}
 
@@ -118,7 +145,7 @@ function Navbar() {
               {user.role}
             </span>
             <button
-              onClick={logout}
+              onClick={() => logout(clearCart)}
               style={{
                 background: 'transparent',
                 border: '1px solid #6b7280',

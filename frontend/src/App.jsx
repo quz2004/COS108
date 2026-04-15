@@ -1,13 +1,15 @@
-// Section 7 – App 6
-// App.jsx – routes for store, admin, and POS with role-based guards.
+// Section 7 – App 7
+// App.jsx – routes for store, admin, POS, and orders with role-based guards.
 //
 // Routes:
-//   /          → redirects to /store
-//   /store     → customer storefront (StoreLayout + cart) – public
-//   /admin     → admin panel (AdminLayout) – requires role: admin
-//   /pos       → POS view (POSLayout) – requires role: admin or cashier
+//   /                    → redirects to /store
+//   /store               → customer storefront (StoreLayout + cart) – public
+//   /store/orders        → customer order history – requires any login
+//   /admin               → admin panel (AdminLayout) – requires role: admin
+//   /admin/orders        → admin order management – requires role: admin
+//   /pos                 → POS view (POSLayout) – requires role: admin or cashier
 //
-// New in App 6: /pos route with POSLayout and POSPage.
+// New in App 7: /store/orders and /admin/orders routes.
 
 import './index.css';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
@@ -20,6 +22,8 @@ import ProductDetailPage from './pages/ProductDetailPage';
 import CartPage from './pages/CartPage';
 import CheckoutPage from './pages/CheckoutPage';
 import AdminInventoryPage from './pages/AdminInventoryPage';
+import AdminOrdersPage from './pages/AdminOrdersPage';
+import OrderHistoryPage from './pages/OrderHistoryPage';
 import POSPage from './pages/POSPage';
 import RequireRole from './auth/RequireRole';
 
@@ -37,12 +41,17 @@ export default function App() {
             <Route path="product/:id" element={<ProductDetailPage />} />
             <Route path="cart" element={<CartPage />} />
             <Route path="checkout" element={<CheckoutPage />} />
+            {/* Order history – any logged-in user (customer, admin, or cashier) */}
+            <Route element={<RequireRole roles={['customer', 'admin', 'cashier']} />}>
+              <Route path="orders" element={<OrderHistoryPage />} />
+            </Route>
           </Route>
 
           {/* Admin routes – requires admin role */}
           <Route element={<RequireRole roles={['admin']} />}>
             <Route path="/admin" element={<AdminLayout />}>
               <Route index element={<AdminInventoryPage />} />
+              <Route path="orders" element={<AdminOrdersPage />} />
             </Route>
           </Route>
 

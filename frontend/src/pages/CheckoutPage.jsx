@@ -1,12 +1,34 @@
-// Section 6 – Part 2, Step 4 (App 6)
-// CheckoutPage shows a clear message when the cart is empty (e.g. after a backend failure).
+// Section 7 – App 7
+// CheckoutPage – submit cart to POST /api/orders, then clear the cart.
+//
+// Changes from App 6:
+//   - Imports useAuth to get the JWT token.
+//   - handleSubmit now calls POST /api/orders with the cart items.
+//   - On success, calls clearCart() so the cart is empty after checkout.
+//   - Shows order id in the confirmation screen.
+//
+// ─────────────────────────────────────────────────────────────────────────────
+// [Antigravity prompt used to update this file]
+//
+//   Update CheckoutPage.jsx so that when the form is submitted:
+//   1. Send POST /api/orders with the cart items to the Flask backend.
+//      Include the JWT token in the Authorization header.
+//   2. If the request succeeds, call clearCart() to empty the cart.
+//   3. Show the order id returned by the backend in the confirmation message.
+//   4. If the request fails, show an error message – don't clear the cart.
+//   Use useAuth() for the token and useCart() for items + clearCart.
+// ─────────────────────────────────────────────────────────────────────────────
 
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
+import { useAuth } from '../auth/AuthContext';
+
+const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001';
 
 function CheckoutPage() {
-  const { cart, total } = useCart();
+  const { cart, total, clearCart } = useCart();
+  const { token } = useAuth();
 
   const [name,    setName]    = useState('');
   const [email,   setEmail]   = useState('');
@@ -18,6 +40,9 @@ function CheckoutPage() {
 
   const [errors,    setErrors]    = useState({});
   const [submitted, setSubmitted] = useState(false);
+  const [orderId,   setOrderId]   = useState(null);
+  const [apiError,  setApiError]  = useState('');
+  const [loading,   setLoading]   = useState(false);
 
   const shipping   = 10;
   const tax        = total * 0.08;
@@ -38,17 +63,51 @@ function CheckoutPage() {
 
   const isFormValid = name.trim() !== '' && email.trim() !== '';
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     const errs = validate();
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
       return;
     }
-    setSubmitted(true);
+
+    setLoading(true);
+    setApiError('');
+
+    try {
+      const resp = await fetch(`${API}/api/orders`, {
+        method:  'POST',
+        headers: {
+          'Content-Type':  'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          items: cart.map(item => ({
+            product_id: item.productId,
+            name:       item.name,
+            price:      item.price,
+            quantity:   item.quantity,
+          })),
+        }),
+      });
+
+      if (!resp.ok) {
+        const err = await resp.json();
+        throw new Error(err.error || 'Order submission failed');
+      }
+
+      const order = await resp.json();
+      setOrderId(order.id);
+      clearCart();          // ← cart is cleared only on success
+      setSubmitted(true);
+    } catch (err) {
+      setApiError(err.message);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  // Guard: cart is empty (products failed to load or user navigated here directly)
+  // Guard: cart is empty
   if (cart.length === 0 && !submitted) {
     return (
       <div style={{ padding: '48px', textAlign: 'center', background: '#fff', color: '#111', minHeight: '100vh' }}>
@@ -72,6 +131,24 @@ function CheckoutPage() {
       <div style={{ padding: '48px', textAlign: 'center', background: '#fff', color: '#111', minHeight: '100vh' }}>
         <h2 style={{ color: '#16a34a', marginBottom: '16px' }}>Order Placed!</h2>
         <p>Thank you, {name}! A confirmation has been sent to <strong>{email}</strong>.</p>
+        {orderId && <p style={{ color: '#6b7280', marginTop: '8px' }}>Order #{orderId}</p>}
+        <div style={{ marginTop: '24px', display: 'flex', gap: '12px', justifyContent: 'center' }}>
+          <Link to="/store" style={{
+            display: 'inline-block', padding: '10px 20px',
+            background: '#4f46e5', color: '#fff',
+            borderRadius: '4px', textDecoration: 'none',
+          }}>
+            Continue Shopping
+          </Link>
+          <Link to="/store/orders" style={{
+            display: 'inline-block', padding: '10px 20px',
+            background: '#f3f4f6', color: '#111',
+            borderRadius: '4px', textDecoration: 'none',
+            border: '1px solid #e5e7eb',
+          }}>
+            View My Orders
+          </Link>
+        </div>
       </div>
     );
   }
@@ -88,6 +165,16 @@ function CheckoutPage() {
       <div style={{ maxWidth: '900px', margin: '0 auto' }}>
 
         <h1 style={{ marginBottom: '24px' }}>Checkout</h1>
+
+        {apiError && (
+          <div style={{
+            background: '#fee2e2', border: '1px solid #fca5a5',
+            color: '#dc2626', padding: '12px 16px', borderRadius: '6px',
+            marginBottom: '16px', fontSize: '14px',
+          }}>
+            {apiError}
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '40px' }}>
 
@@ -140,16 +227,16 @@ function CheckoutPage() {
 
             <button
               type="submit"
-              disabled={!isFormValid}
+              disabled={!isFormValid || loading}
               style={{
                 padding: '12px 24px',
-                background: isFormValid ? '#4f46e5' : '#9ca3af',
+                background: isFormValid && !loading ? '#4f46e5' : '#9ca3af',
                 color: '#fff', border: 'none', borderRadius: '4px',
-                cursor: isFormValid ? 'pointer' : 'not-allowed',
+                cursor: isFormValid && !loading ? 'pointer' : 'not-allowed',
                 width: '100%', marginTop: '8px', fontSize: '1em',
               }}
             >
-              Place Order
+              {loading ? 'Placing Order…' : 'Place Order'}
             </button>
           </form>
 
