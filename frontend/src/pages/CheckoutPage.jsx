@@ -23,8 +23,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useCart } from '../context/CartContext';
 import { useAuth } from '../auth/AuthContext';
-
-const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001';
+import { getApiUrl } from '../utils/api';
 
 function CheckoutPage() {
   const { cart, total, clearCart } = useCart();
@@ -75,7 +74,7 @@ function CheckoutPage() {
     setApiError('');
 
     try {
-      const resp = await fetch(`${API}/api/orders`, {
+      const resp = await fetch(getApiUrl('/orders'), {
         method:  'POST',
         headers: {
           'Content-Type':  'application/json',

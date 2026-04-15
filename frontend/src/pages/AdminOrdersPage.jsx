@@ -28,8 +28,7 @@
 
 import { useState, useEffect } from 'react';
 import { useAuth } from '../auth/AuthContext';
-
-const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001';
+import { getApiUrl } from '../utils/api';
 
 // ── Status badge ──────────────────────────────────────────────────────────────
 
@@ -90,16 +89,16 @@ function AdminOrderRow({ order, token, onRefresh }) {
   }
 
   function handleFulfill() {
-    doAction(`${API}/api/orders/${order.id}/fulfill`);
+    doAction(getApiUrl(`/orders/${order.id}/fulfill`));
   }
 
   function handleRefund() {
-    doAction(`${API}/api/orders/${order.id}/refund`);
+    doAction(getApiUrl(`/orders/${order.id}/refund`));
   }
 
   function handleSaveModify() {
     doAction(
-      `${API}/api/orders/${order.id}`,
+      getApiUrl(`/orders/${order.id}`),
       'PUT',
       {
         items: editItems.map(i => ({
@@ -220,7 +219,7 @@ function AdminOrdersPage() {
   async function fetchOrders() {
     setLoading(true);
     try {
-      const resp = await fetch(`${API}/api/orders`, {
+      const resp = await fetch(getApiUrl('/orders'), {
         headers: { 'Authorization': `Bearer ${token}` },
       });
       if (!resp.ok) throw new Error('Failed to load orders');

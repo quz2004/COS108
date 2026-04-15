@@ -25,8 +25,7 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
-
-const API = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001';
+import { getApiUrl } from '../utils/api';
 
 // ── Status badge ──────────────────────────────────────────────────────────────
 
@@ -140,7 +139,7 @@ function OrderHistoryPage() {
   useEffect(() => {
     async function fetchOrders() {
       try {
-        const resp = await fetch(`${API}/api/orders/my`, {
+        const resp = await fetch(getApiUrl('/orders/my'), {
           headers: { 'Authorization': `Bearer ${token}` },
         });
         if (!resp.ok) throw new Error('Failed to load orders');
