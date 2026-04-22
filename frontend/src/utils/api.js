@@ -11,9 +11,14 @@
 //   fetch(getApiUrl('/products'))           // → http://localhost:5001/api/products
 //   fetch(getApiUrl(`/products/${id}`))     // → http://localhost:5001/api/products/3
 
-const BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5001/api';
+const envBase = import.meta.env.VITE_API_BASE_URL?.trim();
 
-export function getApiUrl(path) {
-  // Ensure there is exactly one slash between BASE and path.
-  return `${BASE.replace(/\/$/, '')}${path}`;
+const BASE =
+  envBase ||
+  (import.meta.env.DEV ? 'http://localhost:5001/api' : '');
+
+export function getApiUrl(path = '') {
+  const cleanPath = path.startsWith('/') ? path : `/${path}`;
+  if (!BASE) return cleanPath;
+  return `${BASE.replace(/\/$/, '')}${cleanPath}`;
 }
