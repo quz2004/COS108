@@ -21,3 +21,6 @@ backend/.env
 
 # App switcher script (instructor tool, not part of student submission)
 switchApps
+
+# Google Client Secrets
+*.client_secret*.json
